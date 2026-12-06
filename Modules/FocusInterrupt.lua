@@ -12,6 +12,7 @@ local L = LibStub("AceLocale-3.0"):GetLocale(ADDON_NAME)
 ---@field interruptibleColor ColorMixin? color for interruptible cast
 ---@field notInterruptibleColor ColorMixin? color for NOT interruptible cast
 ---@field interruptedColor ColorMixin? color for interrupted fade time
+---@field mainKickCooldown number? cooldown for the main interrupt
 ---@field modName string module name for db access
 local FocusInterrupt = {
     modName = "FocusInterrupt",
@@ -26,23 +27,23 @@ local FocusInterrupt = {
 local UNKNOWN_SPELL_TEXTURE = 134400
 local SPARK_WIDTH = 2
 local INTERRUPT_BY_CLASS = {
-    DEATHKNIGHT = {DEFAULT = 47528}, -- Mind Freeze
-    DEMONHUNTER = {DEFAULT = 183752}, -- Disrupt
-    DRUID = {BALANCE = 78675, DEFAULT = 106839},
-    EVOKER = {DEFAULT = 351338}, -- Quell
-    HUNTER = {DEFAULT = 147362, SURVIVAL = 187707},
-    MAGE = {DEFAULT = 2139}, -- Counterspell
-    MONK = {DEFAULT = 116705}, -- Spear Hand Strike
-    PALADIN = {DEFAULT = 96231, PROTECTION_SUB = 31935}, -- Rebuke
-    PRIEST = {DEFAULT = 15487}, -- Silence
-    ROGUE = {DEFAULT = 1766}, -- Kick
-    SHAMAN = {DEFAULT = 57994}, -- Wind Shear
-    WARLOCK = {DEFAULT = 19647, DEMONOLOGY = 119914, DEMONOLOGY_SUB = 132409, GRIMOIRE = 1276467},
-    WARRIOR = {DEFAULT = 6552, PROTECTION_SUB = 386071}, -- Pummel
+    DEATHKNIGHT = {DEFAULT = {spellID = 47528, cooldown = 15}}, -- Mind Freeze
+    DEMONHUNTER = {DEFAULT = {spellID = 183752, cooldown = 15}}, -- Disrupt
+    DRUID = {BALANCE = {spellID = 78675, cooldown = 60}, DEFAULT = {spellID = 106839, cooldown = 15}},
+    EVOKER = {DEFAULT = {spellID = 351338, cooldown = 24}}, -- Quell
+    HUNTER = {DEFAULT = {spellID = 147362, cooldown = 24}, SURVIVAL = {spellID = 187707, cooldown = 15}},
+    MAGE = {DEFAULT = {spellID = 2139, cooldown = 24}}, -- Counterspell
+    MONK = {DEFAULT = {spellID = 116705, cooldown = 15}}, -- Spear Hand Strike
+    PALADIN = {DEFAULT = {spellID = 96231, cooldown = 15}, PROTECTION_SUB = {spellID = 31935, cooldown = 15}}, -- Rebuke
+    PRIEST = {DEFAULT = {spellID = 15487, cooldown = 30}}, -- Silence
+    ROGUE = {DEFAULT = {spellID = 1766, cooldown = 15}}, -- Kick
+    SHAMAN = {DEFAULT = {spellID = 57994, cooldown = 15}}, -- Wind Shear
+    WARLOCK = {DEFAULT = {spellID = 119910, cooldown = 24}, DEMONOLOGY = {spellID = 119914, cooldown = 30}, DEMONOLOGY_SUB = {spellID = 132409, cooldown = 60}, GRIMOIRE = {spellID = 1276467, cooldown = 120}},
+    WARRIOR = {DEFAULT = {spellID = 6552, cooldown = 15}, PROTECTION_SUB = {spellID = 386071, cooldown = 60}}, -- Pummel
 }
 local WARLOCK_PET_SUMMON = {
-    [30146] = INTERRUPT_BY_CLASS["WARLOCK"]["DEMONOLOGY"], -- Felguard
-    [691] = INTERRUPT_BY_CLASS["WARLOCK"]["DEFAULT"], -- Felhunter
+    [30146] = {spellID = INTERRUPT_BY_CLASS["WARLOCK"]["DEMONOLOGY"].spellID, cooldown = INTERRUPT_BY_CLASS["WARLOCK"]["DEMONOLOGY"].cooldown}, -- Felguard
+    [691] = {spellID = INTERRUPT_BY_CLASS["WARLOCK"]["DEFAULT"].spellID, cooldown = INTERRUPT_BY_CLASS["WARLOCK"]["DEFAULT"].cooldown}, -- Felhunter
 }
 local WARLOCK_PET_PLAYER = {
     [19647] = 119910, -- Felhunter
@@ -132,7 +133,8 @@ end
 -- MARK: Get Demo Warlock ID
 local function SetDemoWarlockInterrupt(self, unit, spellID)
     if unit == "player" and WARLOCK_PET_SUMMON[spellID] then
-        self.interruptID = WARLOCK_PET_SUMMON[spellID]
+        self.interruptID = WARLOCK_PET_SUMMON[spellID].spellID
+        self.mainKickCooldown = WARLOCK_PET_SUMMON[spellID].cooldown
         self.lastPet = spellID
     end
 end
@@ -167,7 +169,7 @@ local function InitializeDemoWarlockInterruptIDSwitch(self)
         end
     end
 
-    return WARLOCK_PET_SUMMON[self.lastPet]
+    return WARLOCK_PET_SUMMON[self.lastPet].spellID, WARLOCK_PET_SUMMON[self.lastPet].cooldown
 end
 
 -- MARK: Get Interrupt ID
@@ -176,7 +178,8 @@ end
 ---@param self FocusInterrupt self
 ---@return integer interruptID the interrupt spell ID
 local function GetInterruptSpellID(self)
-    local output = INTERRUPT_BY_CLASS[addon.states["playerClass"]].DEFAULT
+    local interruptSpellID = INTERRUPT_BY_CLASS[addon.states["playerClass"]].DEFAULT.spellID
+    local mainKickCooldown = INTERRUPT_BY_CLASS[addon.states["playerClass"]].DEFAULT.cooldown
     if self.subInterrupt then
         self.subInterrupt = nil
     end
@@ -187,18 +190,22 @@ local function GetInterruptSpellID(self)
 
         -- then initialize the event frame to switch interruptID according to the pet summoned
         -- it also automatically set the self.interruptID
-        output = InitializeDemoWarlockInterruptIDSwitch(self)
+        interruptSpellID, mainKickCooldown = InitializeDemoWarlockInterruptIDSwitch(self)
     elseif addon.states["playerSpec"] == 102 then -- balance druid
-        output = INTERRUPT_BY_CLASS[addon.states["playerClass"]].BALANCE
+        interruptSpellID = INTERRUPT_BY_CLASS[addon.states["playerClass"]].BALANCE.spellID
+        mainKickCooldown = INTERRUPT_BY_CLASS[addon.states["playerClass"]].BALANCE.cooldown
     elseif addon.states["playerSpec"] == 255 then -- survival hunter
-        output = INTERRUPT_BY_CLASS[addon.states["playerClass"]].SURVIVAL
+        interruptSpellID = INTERRUPT_BY_CLASS[addon.states["playerClass"]].SURVIVAL.spellID
+        mainKickCooldown = INTERRUPT_BY_CLASS[addon.states["playerClass"]].SURVIVAL.cooldown
     elseif addon.states["playerSpec"] == 66 then -- protection paladin
-        self.subInterrupt = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB
+        self.subInterrupt = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB.spellID
+        mainKickCooldown = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB.cooldown
     elseif addon.states["playerSpec"] == 73 then -- protection warrior
-        self.subInterrupt = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB
+        self.subInterrupt = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB.spellID
+        mainKickCooldown = INTERRUPT_BY_CLASS[addon.states["playerClass"]].PROTECTION_SUB.cooldown
     end
 
-    return output
+    return interruptSpellID, mainKickCooldown
 end
 
 -- MARK: Get Bar Color
@@ -400,7 +407,7 @@ local function OnUpdate(self, unit, duration, isChannel, notInterruptible)
         remaining = duration:GetElapsedDuration()
     end
 
-    -- update statusBar
+    -- update statusBar)
     self.bars[unit].statusBar:SetValue(remaining)
     
     -- update time text
@@ -483,7 +490,7 @@ end
 ---Update FocusInterrupt's interruptID
 ---@param self FocusInterrupt self
 local function UpdateInterruptId(self)
-    self.interruptID = GetInterruptSpellID(self)
+    self.interruptID, self.mainKickCooldown = GetInterruptSpellID(self)
 
     LoadInterruptIcon(self)
 end
@@ -494,22 +501,28 @@ end
 ---@param isChannel boolean if the cast is a channel cast
 ---@param duration LuaDurationObject Blizzard's LuaDurationObject
 local function HandleKickSpark(self, unit, isChannel, duration)
+    if not self.kickCooldown then return end
+
     local bar = self.bars[unit]
     -- set the kick spark
-    bar.kickSpark:SetMinMaxValues(0, duration:GetTotalDuration())
-    local cooldown = C_Spell.GetSpellCooldownDuration(self.interruptID, true)
-    bar.kickSpark:SetValue(cooldown:GetRemainingDuration())
-    bar.kickSpark:SetAlphaFromBoolean(cooldown:IsZero(), 0, 255)
+    bar.sparkStatusBar:SetMinMaxValues(0, duration:GetTotalDuration())
+    -- TODO: Since Blizzard currently only allow white-listed duration can be passed to the status bar, must maintain the main kick cooldown in this module manually
+    -- fortunately, the kick failure check has the player cast event tracked, so track the hard-coded main kick cooldown accordingly
+    -- now, the data(hard-coded main kick cooldown) is used to maintain the status bar manually, may need to update the cooldown data if any changes
+    -- leave this part a TODO for the possibility if Blizzard changes their retarded mind
+    local cooldown = self.kickCooldown -- C_Spell.GetSpellCooldownDuration(self.interruptID, true)
+    bar.sparkStatusBar:SetValue(cooldown:GetRemainingDuration())
+    bar.sparkStatusBar:SetAlphaFromBoolean(cooldown:IsZero(), 0, 255)
     -- channel cast are left to right, but built-in api does not privide a way to reverse the status bar
     -- so, only reverse the status fill and re-anchor the spark texture to left instead of right
     if isChannel then
-        bar.kickSpark:SetReverseFill(true)
-        bar.kickSpark.texture:ClearAllPoints()
-        bar.kickSpark.texture:SetPoint("CENTER", bar.kickSpark:GetStatusBarTexture(), "LEFT", 0, 0)
+        bar.sparkStatusBar:SetReverseFill(true)
+        bar.sparkStatusBar.texture:ClearAllPoints()
+        bar.sparkStatusBar.texture:SetPoint("CENTER", bar.sparkStatusBar:GetStatusBarTexture(), "LEFT", 0, 0)
     else
-        bar.kickSpark:SetReverseFill(false)
-        bar.kickSpark.texture:ClearAllPoints()
-        bar.kickSpark.texture:SetPoint("CENTER", bar.kickSpark:GetStatusBarTexture(), "RIGHT", 0, 0)
+        bar.sparkStatusBar:SetReverseFill(false)
+        bar.sparkStatusBar.texture:ClearAllPoints()
+        bar.sparkStatusBar.texture:SetPoint("CENTER", bar.sparkStatusBar:GetStatusBarTexture(), "RIGHT", 0, 0)
     end
 end
 
@@ -573,6 +586,7 @@ local function Handler(self, unit)
     self.bars[unit].statusBar:SetMinMaxValues(0, duration:GetTotalDuration())
 
     -- handle kick spark
+    -- since new duration object API adjusted, temperarily use pcall to handle potential errors
     HandleKickSpark(self, unit, isChannel, duration)
 
     -- still use "OnUpdate", as there are many things we need to keep real-time update
@@ -673,7 +687,7 @@ local function UpdateBarStyle(self, unit)
     timeText:SetSize(addon.db[self.modName]["TimeProportion"] * realLength, addon.db[self.modName][unit .. "FontSize"]) -- how much propotion of space is allowd
 
     -- kick sparks
-    local spark = self.bars[unit].kickSpark
+    local spark = self.bars[unit].sparkStatusBar
     spark:SetSize(totalWidth, totalHeight)
     spark:SetPoint("RIGHT", statusBar, "RIGHT")
     spark.texture:SetColorTexture(sparkColor:GetRGBA())
@@ -828,13 +842,13 @@ function FocusInterrupt:CreateBar()
     bar.timeText:SetPoint("RIGHT", bar, "RIGHT", 0, 0)
 
     -- set kick spark
-    bar.kickSpark = CreateFrame("StatusBar", nil, bar)
-    bar.kickSpark:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
-    bar.kickSpark:GetStatusBarTexture():SetAlpha(0)
-    bar.kickSpark.texture = bar.kickSpark:CreateTexture(nil, "OVERLAY")
+    bar.sparkStatusBar = CreateFrame("StatusBar", nil, bar)
+    bar.sparkStatusBar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+    bar.sparkStatusBar:GetStatusBarTexture():SetAlpha(0)
+    bar.sparkStatusBar.texture = bar.sparkStatusBar:CreateTexture(nil, "OVERLAY")
     -- ensure the kick spark does not draw outside its bounds
     -- since the secret values cannot be compared, just clip the children elements out of bounds
-    bar.kickSpark:SetClipsChildren(true)
+    bar.sparkStatusBar:SetClipsChildren(true)
 
     return bar
 end
@@ -1020,6 +1034,13 @@ function FocusInterrupt:RegisterEvents() -- for cast-start events
             NotifyKickMark(self)
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
             FailedInterruptCheck(self, ...)
+            local spellID = select(3, ...)
+            if spellID == self.interruptID then
+                if not self.kickCooldown then
+                    self.kickCooldown = C_DurationUtil.CreateDuration()
+                end
+                self.kickCooldown:SetTimeFromStart(GetTime(), self.mainKickCooldown or 15)
+            end
         end
     end)
 end
