@@ -340,6 +340,9 @@ local function InterruptHandler(self, unit, guid)
     end
     local color = GetBarColor(self, true, false, false, false) -- change color to interrupted color
     self.bars[unit].statusBar:GetStatusBarTexture():SetVertexColor(color:GetRGBA())
+    self.bars[unit].statusBar:GetTimerDuration():Reset()
+    self.bars[unit].statusBar:SetMinMaxValues(0, 1)
+    self.bars[unit].statusBar:SetValue(1)
 
     UpdateKickIcons(self, true, false, false, false) -- hide interrupt icons
     self.bars[unit].active = false
@@ -372,13 +375,6 @@ local function IsInterruptReady(self, isSubInterrupt)
             return false
         end
 
-        -- 12.0 Demo warlock dual-interrupt was removed, so this part is disabled for now
-        -- if addon.states["playerSpec"] == 266 then -- demonology warlock
-        --     if not C_SpellBook.IsSpellInSpellBook(self.subInterrupt) then
-        --         return C_SpellBook.IsSpellInSpellBook(INTERRUPT_BY_CLASS["WARLOCK"]["GRIMOIRE"])
-        --     end
-        -- end
-
         -- 12.05 new API can ignore GCD
         return C_Spell.GetSpellCooldownDuration(self.subInterrupt, true):IsZero()
     else
@@ -399,16 +395,8 @@ local function OnUpdate(self, unit, duration, isChannel, notInterruptible)
         return
     end
 
-    -- get remaining time by cast types
-    local remaining
-    if isChannel then
-        remaining = duration:GetRemainingDuration()
-    else
-        remaining = duration:GetElapsedDuration()
-    end
-
-    -- update statusBar)
-    self.bars[unit].statusBar:SetValue(remaining)
+    -- since the cast duration infomation are all handled by the status bar directly via native API in C++
+    -- no longer need to handle it here
     
     -- update time text
     -- considering remove total duration text
@@ -505,12 +493,12 @@ local function HandleKickSpark(self, unit, isChannel, duration)
 
     local bar = self.bars[unit]
     -- set the kick spark
-    bar.sparkStatusBar:SetMinMaxValues(0, duration:GetTotalDuration())
     -- TODO: Since Blizzard currently only allow white-listed duration can be passed to the status bar, must maintain the main kick cooldown in this module manually
     -- fortunately, the kick failure check has the player cast event tracked, so track the hard-coded main kick cooldown accordingly
     -- now, the data(hard-coded main kick cooldown) is used to maintain the status bar manually, may need to update the cooldown data if any changes
     -- leave this part a TODO for the possibility if Blizzard changes their retarded mind
     local cooldown = self.kickCooldown -- C_Spell.GetSpellCooldownDuration(self.interruptID, true)
+    bar.sparkStatusBar:SetMinMaxValue(0, duration:GetTotalDuration())
     bar.sparkStatusBar:SetValue(cooldown:GetRemainingDuration())
     bar.sparkStatusBar:SetAlphaFromBoolean(cooldown:IsZero(), 0, 255)
     -- channel cast are left to right, but built-in api does not privide a way to reverse the status bar
@@ -582,12 +570,12 @@ local function Handler(self, unit)
     -- handle icon
     self.bars[unit].icon:SetTexture(texture or UNKNOWN_SPELL_TEXTURE)
 
-    -- set the max time earlier for performance
-    self.bars[unit].statusBar:SetMinMaxValues(0, duration:GetTotalDuration())
+    -- set duration
+    self.bars[unit].statusBar:SetTimerDuration(duration, nil, isChannel and 1 or 0)
 
     -- handle kick spark
     -- since new duration object API adjusted, temperarily use pcall to handle potential errors
-    HandleKickSpark(self, unit, isChannel, duration)
+    pcall(HandleKickSpark, self, unit, isChannel, duration)
 
     -- still use "OnUpdate", as there are many things we need to keep real-time update
     -- attempted to restrict the refresh rate(update interval), but a smooth function is highly demanded for it -> temperarily gave it up
