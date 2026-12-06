@@ -493,13 +493,17 @@ local function HandleKickSpark(self, unit, isChannel, duration)
 
     local bar = self.bars[unit]
     -- set the kick spark
-    -- TODO: Since Blizzard currently only allow white-listed duration can be passed to the status bar, must maintain the main kick cooldown in this module manually
-    -- fortunately, the kick failure check has the player cast event tracked, so track the hard-coded main kick cooldown accordingly
-    -- now, the data(hard-coded main kick cooldown) is used to maintain the status bar manually, may need to update the cooldown data if any changes
-    -- leave this part a TODO for the possibility if Blizzard changes their retarded mind
+    -- use new clock implementation for tracking the interrupt duration
+    -- fisrt, we need a mannual interrupt cooldown(hard-coded tracked) to keep we can fetch the non-secret cooldown
+    -- then, use the interrupt cooldown remaining time to create a clock
+    -- next, pass the clock to the cast duration object(use copy to avoid reference issues)
     local cooldown = self.kickCooldown -- C_Spell.GetSpellCooldownDuration(self.interruptID, true)
-    bar.sparkStatusBar:SetMinMaxValue(0, duration:GetTotalDuration())
-    bar.sparkStatusBar:SetValue(cooldown:GetRemainingDuration())
+    local interruptClock = C_DurationUtil.CreateManualClock()
+    interruptClock:SetTime(GetTime() + cooldown:GetRemainingDuration())
+    local interruptDuration = duration:Copy()
+    interruptDuration:SetClock(interruptClock)
+    bar.sparkStatusBar:SetTimerDuration(interruptDuration, nil, isChannel and 1 or 0)
+
     bar.sparkStatusBar:SetAlphaFromBoolean(cooldown:IsZero(), 0, 255)
     -- channel cast are left to right, but built-in api does not privide a way to reverse the status bar
     -- so, only reverse the status fill and re-anchor the spark texture to left instead of right
@@ -575,7 +579,7 @@ local function Handler(self, unit)
 
     -- handle kick spark
     -- since new duration object API adjusted, temperarily use pcall to handle potential errors
-    pcall(HandleKickSpark, self, unit, isChannel, duration)
+    HandleKickSpark(self, unit, isChannel, duration)
 
     -- still use "OnUpdate", as there are many things we need to keep real-time update
     -- attempted to restrict the refresh rate(update interval), but a smooth function is highly demanded for it -> temperarily gave it up
