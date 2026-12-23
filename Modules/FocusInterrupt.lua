@@ -26,6 +26,8 @@ local FocusInterrupt = {
 -- MARK: Constants
 local UNKNOWN_SPELL_TEXTURE = 134400
 local SPARK_WIDTH = 2
+local VISIBLE_COLOR = CreateColor(1, 1, 1, 1)
+local HIDDEN_COLOR = CreateColor(1, 1, 1, 0)
 local INTERRUPT_BY_CLASS = {
     DEATHKNIGHT = {DEFAULT = {spellID = 47528, cooldown = 15}}, -- Mind Freeze
     DEMONHUNTER = {DEFAULT = {spellID = 183752, cooldown = 15}}, -- Disrupt
@@ -294,6 +296,12 @@ end
 
 --MARK: Update Kick Icons
 
+local function SetKickIconAlpha(icon, notInterruptible, isInterruptReady)
+    local color = C_CurveUtil.EvaluateColorFromBoolean(isInterruptReady, VISIBLE_COLOR, HIDDEN_COLOR)
+    color = C_CurveUtil.EvaluateColorFromBoolean(notInterruptible, HIDDEN_COLOR, color)
+    icon:SetAlpha(select(4, color:GetRGBA()))
+end
+
 ---Set Interrupt Icons if needed
 ---@param self FocusInterrupt self
 ---@param interrupted boolean if the cast is already interrupted
@@ -313,12 +321,10 @@ local function UpdateKickIcons(self, interrupted, notInterruptible, isInterruptR
         return
     end
 
-    mainIcon:SetAlphaFromBoolean(isInterruptReady)
-    mainIcon:SetAlphaFromBoolean(notInterruptible, 0, mainIcon:GetAlpha())
+    SetKickIconAlpha(mainIcon, notInterruptible, isInterruptReady)
 
     if self.subInterrupt then
-        subIcon:SetAlphaFromBoolean(subInterruptReady)
-        subIcon:SetAlphaFromBoolean(notInterruptible, 0, subIcon:GetAlpha())
+        SetKickIconAlpha(subIcon, notInterruptible, subInterruptReady)
     end
 end
 
@@ -421,33 +427,23 @@ local function OnUpdate(self, unit, duration, isChannel, notInterruptible)
     -- handle interrupt icons
     UpdateKickIcons(self, false, notInterruptible, isInterruptReady, subInterruptReady)
 
-    -- Hidden-Control
-        -- As secret-value cannot compute, even compare between secret-values are not allowed
-        -- use func(bool, trueVal, falseVal) to replace not/and/or
-        -- NOT: reverse the values, then
-            -- func(bool, trueVal = falseVal, falseVal = trueVal)
-        -- AND: any false is false -> need currentVal = value after first bool execution, then
-            -- func(bool, trueVal = trueVal, falseVal = falseVal) + func(bool, trueVal = currentVal, falseVal = falseVal)
-        -- OR: any true is true -> need currentVal = value after first bool execution, then
-            -- func(bool, trueVal = trueVal, falseVal = falseVal) + func(bool, trueVal = trueVal, falseVal = currentVal)
-    if addon.db[self.modName]["CooldownHide"] then
-        -- func(isInterruptReady or subInterruptReady, show, hide)
-            -- func = Region:SetAlphaFromBoolean(bool, trueVal, falseVal)
-            -- show = 255
-            -- hide = 0
-            -- currentVal = frame:GetAlpha()
-        self.bars[unit]:SetAlphaFromBoolean(isInterruptReady) -- func(isInterruptReady, show, hide)
-        if self.subInterrupt then
-            self.bars[unit]:SetAlphaFromBoolean(subInterruptReady, 255, self.bars[unit]:GetAlpha()) -- func(subInterruptReady, show, currentVal)
+    local settings = addon.db[self.modName]
+    local visibility = VISIBLE_COLOR
+    if settings.Hidden then
+        visibility = HIDDEN_COLOR
+    else
+        if settings.CooldownHide then
+            visibility = C_CurveUtil.EvaluateColorFromBoolean(isInterruptReady, VISIBLE_COLOR, HIDDEN_COLOR)
+            if self.subInterrupt then
+                visibility = C_CurveUtil.EvaluateColorFromBoolean(subInterruptReady, VISIBLE_COLOR, visibility)
+            end
+        end
+
+        if settings.NotInterruptibleHide then
+            visibility = C_CurveUtil.EvaluateColorFromBoolean(notInterruptible, HIDDEN_COLOR, visibility)
         end
     end
-
-    if addon.db[self.modName]["NotInterruptibleHide"] then
-        -- func(any(InterruptReady) and not notInterruptible, show hide)
-            -- any(InterruptReady) is above, then func(not notInterruptible, currentVal, hide)
-            -- then, func(notInterruptible, hide, currentVal)
-        self.bars[unit]:SetAlphaFromBoolean(notInterruptible, 0, self.bars[unit]:GetAlpha())
-    end
+    self.bars[unit]:SetAlpha(select(4, visibility:GetRGBA()))
 end
 
 -- MARK: Update InterruptID
@@ -958,10 +954,11 @@ function FocusInterrupt:RegisterEvents() -- for cast-start events
             InterruptedHandle(self, ...)
         elseif event == "UNIT_SPELLCAST_INTERRUPTIBLE" then
             -- only play sound
-            local soundFile = addon.LSM:Fetch("sound", addon.db[self.modName]["SoundMedia"])
-            if not addon.db[self.modName]["Mute"] and soundFile then
-                PlaySoundFile(soundFile, addon.db[self.modName]["SoundChannel"])
-            end
+            -- local soundFile = addon.LSM:Fetch("sound", addon.db[self.modName]["SoundMedia"])
+            -- if not addon.db[self.modName]["Mute"] and soundFile then
+            --     PlaySoundFile(soundFile, addon.db[self.modName]["SoundChannel"])
+            -- end
+            addon:debug("UNIT_SPELLCAST_INTERRUPTIBLE event triggered")
         elseif event == "PLAYER_FOCUS_CHANGED" then -- only hooked on focus bar
             if self.bars.focus.timer then
                 self.bars.focus.timer:Cancel()
